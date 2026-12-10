@@ -4190,7 +4190,10 @@ class TurnEngine:
             if not getattr(caps, "vision", False):
                 placeholder = {
                     "type": "text",
-                    "text": "[image attachment — not viewable by this model]",
+                    "text": (
+                        "[image attachment — not viewable by this model; "
+                        "turn on vision in the model's settings, or pick a vision model]"
+                    ),
                 }
                 out = [
                     (

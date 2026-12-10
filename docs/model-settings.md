@@ -25,6 +25,7 @@ desktop app sets them in the model's settings dialog; the CLI reads the same fil
 | Setting | What it does |
 |---|---|
 | `context_size` | The window a local model is loaded with. For Ollama it is sent as `num_ctx` on every request. It also sizes auto-compaction. For a cloud model the matrix does not list, it only sizes compaction. |
+| `capabilities` | What this model can do: `tools`, `vision`, `pdf`, `parallel_tool_calls`. Written for models the reviewed catalog does not know — a gateway's route alias (`group/deepseek-v4.1-flash`) or a hand-typed id. Save it under the exact id, or under a `prefix/*` key to cover a whole route group. Whatever you save wins over the provider's own `/models` facts and the catalog; removing it hands control back. See `docs/ecomclaw/model-capabilities.md`. |
 | `max_output_tokens` | The longest reply, sent as `max_tokens`. |
 | `thinking` | On or off, for models with a thinking switch (Ollama's `think`). |
 | `reasoning_effort` | The level for models with effort levels (`low`, `medium`, `high`). |

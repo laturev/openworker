@@ -6536,9 +6536,20 @@ class SessionManager:
 
     def get_model_config(self, model: str = "") -> dict[str, Any]:
         """One model's settings in force, with where each came from; or every saved
-        record when no model is named."""
+        record when no model is named. A named model also answers what it can do right
+        now and which layer decided each capability (model-capabilities.md)."""
         if model:
-            return {"model": model, **_model_config.effective(model)}
+            from ..providers.capabilities import resolved_capabilities
+
+            caps, sources = resolved_capabilities(model)
+            return {
+                "model": model,
+                **_model_config.effective(model),
+                "capabilities": {
+                    field: {"value": getattr(caps, field), "from": sources.get(field)}
+                    for field in ("tools", "vision", "pdf", "parallel_tool_calls")
+                },
+            }
         return {"models": _model_config.load()}
 
     def set_model_config(self, model: str, values: dict[str, Any]) -> dict[str, Any]:
