@@ -93,7 +93,9 @@
 - **发图试探 + 自动学习**：先发、被 400 再降级并记住。这个方向是对的（和上游
   overflow learner 同思路），但它要动 provider 重试路径，单独做。
 - **GUI 能力开关**：本次只落文件 + API；设置页开关随后接。
-- **上游 PR**：本改动在 fork 的 `ecomclaw/foundation` 分支上先跑通，再决定是否提。
+- **上游 PR**：不做（2026-12-10 定）。这个修复只留在 fork 里用：
+  `laturev/openworker` 的 `ecomclaw/foundation` 分支。上游改动走到
+  `coworker/providers/capabilities.py` 时，按本文件 §4 的顺序手工对齐即可，不对外提 PR。
 
 ## 6. 验收
 
