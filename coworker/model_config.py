@@ -16,11 +16,6 @@ What a saved value does:
 - `compaction_threshold_pct`: when to auto-compact, as a share of the window; overrides
   the machine-wide setting for this model.
 - `default`: true on the model new sessions start with (the picker's default).
-- `capabilities`: what this model can do (`tools`, `vision`, `pdf`, `parallel_tool_calls`),
-  for models the reviewed catalog does not list (a gateway's route aliases, a custom
-  id). The user's answer wins over both the provider's own model list and the catalog
-  (providers/capabilities.py). A record keyed `group/*` sets it for every id under that
-  prefix; a record for the exact id overrides the wildcard field by field.
 
 Unset values mean "the recommendation, else the provider's default"
 (providers/recommended.py). `effective()` shows the merge; `model_settings_for()` turns it
@@ -44,10 +39,7 @@ _INT_KEYS = ("context_size", "max_output_tokens")
 _FLOAT_KEYS = ("temperature", "top_p", "compaction_threshold_pct")
 _BOOL_KEYS = ("thinking", "default")
 _STR_KEYS = ("reasoning_effort",)
-_CAPABILITY_KEYS = ("tools", "vision", "pdf", "parallel_tool_calls")
-# Nested objects: `capabilities` is the only one today.
-_DICT_KEYS = ("capabilities",)
-KEYS = _INT_KEYS + _FLOAT_KEYS + _BOOL_KEYS + _STR_KEYS + _DICT_KEYS
+KEYS = _INT_KEYS + _FLOAT_KEYS + _BOOL_KEYS + _STR_KEYS
 
 _lock = threading.Lock()
 
@@ -112,16 +104,6 @@ def clean(values: dict[str, Any]) -> tuple[dict[str, Any], Optional[str]]:
             if not isinstance(value, bool):
                 return {}, f"{key} must be true or false"
             out[key] = value
-        elif key in _DICT_KEYS:
-            if not isinstance(value, dict):
-                return {}, f"{key} must be an object"
-            unknown = [k for k in value if k not in _CAPABILITY_KEYS]
-            if unknown:
-                return {}, f"unknown capability {sorted(unknown)[0]!r}"
-            not_bool = [k for k, v in value.items() if not isinstance(v, bool)]
-            if not_bool:
-                return {}, f"capability {sorted(not_bool)[0]} must be true or false"
-            out[key] = dict(value)
         else:
             if not isinstance(value, str) or not value.strip():
                 return {}, f"{key} must be text"
@@ -220,24 +202,6 @@ def model_settings_for(model: str) -> dict[str, Any]:
         # Ollama's native `think` rides the request body; other providers ignore it.
         settings["extra_body"] = {"think": bool(thinking)}
     return settings
-
-
-def saved_capabilities(model: str) -> dict[str, bool]:
-    """The capability answers the user saved for this model, merged field by field:
-    the exact id's record over any matching `prefix/*` wildcard (the shortest prefix
-    first, so `group/*` and `group/sub/*` compose in that order). Empty when the user
-    has not said anything about this model."""
-    records = load()
-    merged: dict[str, bool] = {}
-    wildcards = [
-        key
-        for key in records
-        if key.endswith("/*") and model.startswith(key[:-1])
-    ]
-    for key in sorted(wildcards, key=len):
-        merged.update(records[key].get("capabilities") or {})
-    merged.update(records.get(model, {}).get("capabilities") or {})
-    return merged
 
 
 def context_size_for(model: str) -> Optional[int]:
