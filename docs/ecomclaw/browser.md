@@ -41,13 +41,15 @@ BrowserHost                     # 一个进程，管所有会话
 
 ### 3.1 引擎
 
+已定（2026-12-10）：**两者兼容，优先内置**。
+
 | 选项 | 说明 | 取舍 |
 |---|---|---|
 | 内置 Chromium（随包分发） | Playwright 的 Chrome for Testing，版本固定 | 体积 +200–300MB；行为最可控 |
 | 系统 Edge/Chrome | 复用已安装浏览器，`open` 到系统层再 CDP attach | 零体积；依赖用户环境 |
-| ego lite | 直接调 `ego-browser nodejs` | 能力最全；第三方依赖，不适合当产品底座 |
+| ego lite | 直接调 `ego-browser nodejs` | 能力最全；第三方依赖，作为可选入口 |
 
-**建议**：优先内置 Chromium；没有时回退系统 Edge/Chrome；ego 作为可选桥接。
+`engine.resolve()` 的顺序：内置 → 系统 Chrome/Edge/Chromium/Brave → `ECOMCLAW_BROWSER_ENGINE` 覆盖。
 内置的另一个好处：版本固定，快照/CDP 行为不会因用户升级浏览器而漂移。
 
 ### 3.2 连接方式
@@ -95,7 +97,43 @@ EcomClaw 需要的是“可回放的会话”，不是“一堆原子工具”�
 | Agent 子进程直接起 Chromium 后导航 | 沙箱下卡住；`open` 到系统层后正常 |
 | Playwright 1.66 自带内核 | 需要 chromium-1259，本机未下完（代理慢）；应用应固定版本随包带 |
 
-## 5. 待定
+## 5. 第一期实现（已完成）
 
-1. 内置 Chromium 随包分发（体积换稳定）还是先只用系统 Edge/Chrome？
-2. 第一期是否要 ego 桥接（给已经装了 ego 的机器多一个入口）？
+`coworker/ecom/browser/`：
+
+| 文件 | 作用 |
+|---|---|
+| `engine.py` | 选内核（内置优先）、按角色建 profile、`--user-data-dir` + CDP 端口、macOS 用 `open -n -a` 离开沙箱 |
+| `host.py` | `BrowserHost`：一个角色一个浏览器，单线程 worker 跑 Playwright，稳定页签 label，导航走 `web/guard.check_url`，`hand_off` / `take_back` |
+| `snapshot.py` | 给可操作元素打 `data-ecom-ref="eN"`，输出每行一个元素；动作按 ref 或选择器执行 |
+| `ego.py` | 可选 ego lite 桥接：`available()` / `run()` / `run_json()` / `script_preamble()` |
+
+用法：
+
+```python
+from coworker.ecom.browser import BrowserHost
+
+host = BrowserHost("supplier", headless=False)   # profiles/supplier，登录一次就记住
+host.start()
+host.goto("https://detail.1688.com/offer/...")
+print(host.snapshot())          # url / title / [e1] link '...' / [e2] textbox '...'
+host.fill("e2", "蓝牙音箱")
+host.click("e3")
+host.screenshot("runs/001/step3.png")
+host.new_tab("https://mms.pinduoduo.com/")
+host.stop(quit_browser=True)    # 通过 CDP Browser.close 真正退出，profile 落盘
+```
+
+验证：
+
+- `tests/test_ecom_browser.py`（13 条）覆盖内核选择、启动参数、profile、快照格式、ref 解析、ego 桥接；
+- `tests/test_ecom_browser_smoke.py` 需要 `ECOMCLAW_BROWSER_SMOKE=1`，会真的起一个浏览器：
+  本机用 Edge 158 headless 跑通（启动 / 导航 / 快照 / 填表 / 点击 / 截图 / 两个页签 /
+  hand-off / 退出后无残留进程）。
+
+## 6. 还没做
+
+- 快照只覆盖当前视口；长页面需要滚动或分块（下一步）。
+- 还没有把 BrowserHost 包装成 agent 工具（`ecom_browser_*`），下一步接 tool registry。
+- 内置 Chromium 的随包分发（下载/签名/构建脚本）还没接；当前“优先内置”在开发机上
+  等于“有就用，没有用系统浏览器”。
