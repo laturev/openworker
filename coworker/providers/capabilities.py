@@ -2,14 +2,62 @@
 
 A heuristic table for now (refined as we probe real providers/endpoints). Accepts
 either bare model names (`gpt-5.5`) or provider-qualified ones (`openai:gpt-5.5`).
+
+Extension point: a module can register a *capability source* — a function that answers
+for an id it knows (a gateway declaring what its routes can do) and returns ``None`` for
+everything else. Sources run before the catalog and the heuristics; a source that raises
+or is slow to import must never break resolution, so failures fall through.
 """
 
 from __future__ import annotations
 
+from typing import Callable, Optional
+
 from .base import ModelCapabilities
+
+Source = Callable[[str], Optional[ModelCapabilities]]
+
+# Registered sources, tried newest first. Empty unless an adapter opted in.
+_SOURCES: list[Source] = []
+_sources_loaded = False
+
+
+def capability_source(fn: Source) -> Source:
+    """Register `fn` as a capability source. Use it as a decorator:
+
+        @capability_source
+        def magpie(model: str) -> Optional[ModelCapabilities]: ...
+    """
+    _SOURCES.append(fn)
+    return fn
+
+
+def _load_optional_sources() -> None:
+    """Import the optional adapters that register sources (EcomClaw's gateways).
+
+    Done lazily, once, so a plain OpenWorker checkout pays nothing and a broken extra
+    module cannot stop the engine from starting. The import is the registration.
+    """
+    global _sources_loaded
+    if _sources_loaded:
+        return
+    _sources_loaded = True
+    try:
+        from ..ecom import providers as _providers  # noqa: F401
+    except Exception:  # noqa: BLE001 - an optional adapter must never break resolution
+        return
 
 
 def capabilities_for(model: str) -> ModelCapabilities:
+    _load_optional_sources()
+    for source in reversed(_SOURCES):
+        try:
+            caps = source(model)
+        except Exception:  # noqa: BLE001 - a broken source falls through
+            continue
+        if caps is not None:
+            return caps
+
     # Curated models answer from the matrix (exact full-id match — including reseller ids
     # like `together:zai-org/GLM-5.2`, whose names defeat the prefix heuristics below).
     # Custom user-added models fall through to the heuristics, at their own risk.
