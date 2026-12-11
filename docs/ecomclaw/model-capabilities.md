@@ -1,106 +1,96 @@
-# 模型能力解析：问题与修复方案
+# 模型能力：问题、约束与适配器方案
 
-> 关联：`docs/model-settings.md`、`coworker/providers/capabilities.py`、
-> `coworker/providers/matrix.py`、`coworker/providers/live_models.py`。
-> 现场诊断记录：`/Users/more/Archive/WS/oworker/92606161-3a3/image-context-diagnosis.md`。
+> 状态：**方案未实施**。此前直接在 `capabilities.py` 里加覆盖层的那版已回滚（`c7c29e8f`），
+> 因为方向改为“适配器 + 不动 OpenWorker 的判定逻辑”。
+> 现场诊断：`/Users/more/Archive/WS/oworker/92606161-3a3/image-context-diagnosis.md`。
 
-## 1. 现象
+## 1. 现象（复述）
 
-用户把 OpenWorker 指向自建的 OpenAI 兼容网关（Magpie，`http://127.0.0.1:3425`），
-模型 id 是网关自己的路由名（如 `group/deepseek-v4.1-flash`）。网关的 `/v1/models`
-明确声明 `modalities.input = ["text", "image"]`，模型本身也能识图；但 OpenWorker：
+自建网关（Magpie，`http://127.0.0.1:3425`）的模型 id 是路由组名，如
+`group/deepseek-v4.1-flash`。网关 `/v1/models` 明确写了
+`modalities.input = ["text","image"]`、`tool_call: true`、`context_window: 1048576`，
+模型也确实能识图。但 OpenWorker 在发请求前就把 `image_url` 换成了
+`[image attachment — not viewable by this model]`。
 
-- 把用户消息里的 `image_url` 替换成 `[image attachment — not viewable by this model]`；
-- 换任何 `group/*` 模型都一样；
-- 只有换成能力表里存在的裸 id（如 `gpt-5.6-sol`）才恢复读图。
+## 2. 根因（代码证据，2026-12-10 核对 fork `main`）
 
-也就是说：**能力判断在图片发出之前就做完了，判错就没有第二次机会。**
+1. **能力判定是全局的，不经过 provider 自己。**
+   `ProviderRouter.capabilities(model)` 直接调 `capabilities_for(model)`；
+   `ProviderClient` 无法声明自己的能力。所以“写一个新 provider 适配器”并不能带出能力，
+   除非改全局判定或往它的数据源里加东西。
+2. **自定义 provider 是“无能力声明”的。**
+   `providers/registry.py::_custom_provider_descriptor` 的注释写明
+   “there is no catalog or capability claim here”；界面上的自定义提供商只负责
+   base URL + key + 用户手填模型 id。
+3. **自定义 provider 的 `/v1/models` 只被读了 id/标签/长度。**
+   没有专属 reader 的 provider 走 `live_models._BARE`（`_bare_reader([])`）：
+   只取 `id`、`display_name`、`context_length/context_window`，
+   **完全不读 `modalities`、`tool_call`、`supported_parameters`**。
+   所以 Magpie 在列表里声明“能看图”也不会进入能力判定。
+4. **判定顺序只有三层**：精确 id 查 `model_catalog.json` → 名字/前缀启发式 → 保守默认
+   （`vision=False`）。`group/*` 既不在目录里，也不匹配任何前缀规则，直接落到默认值。
 
-## 2. 根因
+一句话：**能力只来自“内置目录数据”和“名字猜测”，没有任何运行时声明通道。**
 
-`capabilities_for(model)` 的判定链条是：
+## 3. 因此“适配器”能做什么、不能做什么
 
-1. `matrix.entry_for(model)`：**精确匹配** `model_catalog.json` 里人工维护的行；
-2. 没命中 → `live_models.facts_for(model)`：只匹配**当前 provider 列表里的同 id**；
-3. 都没命中 → 按 provider 前缀 / 模型名前缀猜，猜不到就 `vision=False`。
+| 做法 | 是否改逻辑 | 能否让 `group/*` 有 vision | 代价 |
+|---|---|---|---|
+| 写一个新的 provider 适配器（descriptor + client） | 否（新增模块 + 注册） | **不能**，能力判定绕过了 provider | 看着像修了，实际无效 |
+| 本地代理 + 借用目录里已有的 id（如 `gpt-5.6-sol`） | 否 | 能，立即可用 | UI 名字对不上；依赖目录里恰好有合适行 |
+| 往 `model_catalog.json` 加数据行（key 用自定义 provider 名） | 否（数据） | 能，精确匹配 | 每个网关/模型加一行；上游升级时文件可能冲突 |
+| 改 `capabilities_for` 的判定顺序 | 是 | 能 | 已回滚，用户否决 |
 
-这条链在三种情况下必然判错：
+### 推荐：目录数据 + 生成器
 
-| 情况 | 为什么判错 |
-|---|---|
-| 网关路由别名（`group/…`、`vendor/…`） | 表里没有这个全名；`:` 切分拿不到 provider；前缀启发式也认不出 `group/` |
-| 自己输入的自定义模型 id | 不在 provider 的 `/models` 列表里 → 没有 live facts |
-| 已知厂商的新多模态模型 | 启发式把 deepseek/glm/kimi/qwen/… 整族写死 `vision=False` |
-
-而且**判错是静默的**：没有告警、没有覆盖入口，用户只能靠“图片消失了”发现。
-
-## 3. 修复原则
-
-1. **用户显式声明 > 供应商今天的事实 > 人工维护的目录 > 启发式猜测。**
-2. **别名不要求用户改名**：能按“归一化后的模型名”找到事实/目录行，就复用。
-3. **判错要可解释**：每个字段都能说出它来自哪一层（user / provider list / catalog / heuristic）。
-4. **不为了猜对而冒险**：未知模型仍然保守，但用户有明确入口改，且改完立刻生效。
-
-## 4. 落地设计
-
-### 4.1 用户覆盖（per-model / per-namespace）
-
-复用已有的 `model_config.json`（`~/.openworker/model_config.json`），新增 `capabilities`：
+自定义 provider 叫 `magpie` 时，`group/deepseek-v4.1-flash` 在应用内的全名是
+`magpie:group/deepseek-v4.1-flash`。`model_catalog.json` 里加一行同名数据即可：
 
 ```json
 {
-  "group/deepseek-v4.1-flash": {
-    "capabilities": { "vision": true, "pdf": false }
-  },
-  "group/*": {
-    "capabilities": { "vision": true, "parallel_tool_calls": true }
+  "magpie": {
+    "note": "Read from the local Magpie gateway's /v1/models on 2026-12-10.",
+    "models": {
+      "group/deepseek-v4.1-flash": {
+        "label": "DeepSeek V4.1 Flash · Magpie",
+        "tools": true,
+        "vision": true,
+        "pdf": false,
+        "parallel_tool_calls": true,
+        "context": 1048576,
+        "note": "gateway declares modalities.input=[text,image], tool_call=true"
+      }
+    }
   }
 }
 ```
 
-- 字段：`tools`、`vision`、`pdf`、`parallel_tool_calls`，都是布尔。
-- 匹配：先精确 id，再最长前缀通配（只支持结尾 `/*`），字段级合并，精确优先。
-- `context_size` 已经存在，窗口不再另开机制。
+- 这是**数据**，不是逻辑；`capabilities_for` 的精确匹配本来就会命中。
+- 适配器的工作 = 读网关 `/v1/models`，生成这段数据（脚本，可重复跑），
+  再加一个校验：目录里声明的 vision 必须与网关声明一致。
+- 已安装的 0.3.1 是无法用这个办法的（目录随包发布）；它只能继续用“借 id”的代理方案。
 
-### 4.2 解析顺序（`capabilities_for`）
+### 仍然要一个代理吗
 
-```
-1. model_config.capabilities 精确 id
-2. model_config.capabilities 前缀通配
-3. live facts（精确 id → 归一化名）
-4. model_catalog（精确 id → 归一化名）
-5. 启发式（先用归一化名；别再被 group/ 之类前缀骗到）
-6. 保守默认
-```
+只有两种情况需要：
 
-归一化：取 `provider:` 之后的最后一段、或最后一个 `/` 之后的段，小写比较。
-例如 `group/deepseek-v4.1-flash`、`deepseek:deepseek-v4-flash`、`deepseek-v4-flash`
-视为同一名字候选。
+1. 要给 **0.3.1 已装应用**用（它没有运行时目录）；
+2. 网关协议不是标准 OpenAI（字段/流式/工具调用需要翻译）。
 
-### 4.3 可解释性
+Magpie 目前是标准 OpenAI Chat Completions，所以 EcomClaw 自身不需要代理，
+只需要目录数据。代理一旦引入，就多一个常驻进程和一条故障链路，不建议默认开。
 
-新增 `resolved_capabilities(model) -> (caps, sources)`，`sources` 逐字段给出
-`user | provider | catalog | heuristic | default`。`GET /v1/settings/model-config?model=`
-返回这组来源，设置页和排障脚本都能直接读。
+## 4. 待定（需要拍板）
 
-### 4.4 图片降级的提示
+- 自定义 provider 在界面里最终叫什么？目录数据的 key 必须与它一致（建议 `magpie`）。
+- 目录行由脚本生成后**提交进仓库**（随构建走），还是构建时生成（需要改打包流程）？
+  建议前者：可 diff、可回滚。
+- 是否还需要覆盖“未来新模型自动出现”：可以让生成器在发现新 id 时只写
+  `tools/context`，vision 留给人工确认，避免把网关的误报直接当成事实。
 
-保留占位符（不能把图片发给纯文本模型），但文案带上可执行的下一步：
-“在模型设置里打开 vision，或换一个支持图片的模型”。同一条消息只提示一次。
+## 5. 验收
 
-## 5. 不在本次范围
-
-- **发图试探 + 自动学习**：先发、被 400 再降级并记住。这个方向是对的（和上游
-  overflow learner 同思路），但它要动 provider 重试路径，单独做。
-- **GUI 能力开关**：本次只落文件 + API；设置页开关随后接。
-- **上游 PR**：不做（2026-12-10 定）。这个修复只留在 fork 里用：
-  `laturev/openworker` 的 `ecomclaw/foundation` 分支。上游改动走到
-  `coworker/providers/capabilities.py` 时，按本文件 §4 的顺序手工对齐即可，不对外提 PR。
-
-## 6. 验收
-
-1. `group/deepseek-v4.1-flash` + `group/*: {vision: true}`：图片原样进入请求。
-2. 同上，但只配 `deepseek-v4.1-flash`（不带前缀）：不影响 `group/…`（精确匹配优先，通配其次）。
-3. 网关 `/v1/models` 列出该 id 且声明 image 时，不配覆盖也能读到 vision（事实层生效）。
-4. 未知模型不配覆盖：仍然保守（vision=False），提示里能告诉用户怎么改。
-5. `pytest tests/test_providers.py tests/test_model_config.py tests/ecom/` 全绿。
+1. 界面上把 Magpie 加为自定义 provider，模型 id 用 `group/deepseek-v4.1-flash`；
+   会话里发图，图片原样到达网关（不再出现占位符）。
+2. `model_catalog.json` 校验通过，`pytest tests/test_model_catalog.py` 全绿。
+3. 删除目录行后，行为回到修复前（可回滚、无隐藏状态）。

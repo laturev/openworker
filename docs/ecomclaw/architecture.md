@@ -97,16 +97,40 @@ Run（一次任务执行）
 
 ## 5. 浏览器层
 
-现状（上游）：`connectors/browser_automation.py` 用 Playwright 起**非持久 Chromium**，
-单页、每次全新、装不了插件。
+现状（上游）：`connectors/browser_automation.py` 用 Playwright `chromium.launch()` 起
+**非持久 Chromium**；多页签工具已有（`browser_list_tabs` / `browser_switch_tab`），
+但没有持久 profile，也没有 CDP。
 
-EcomClaw 的改法（按代价从低到高）：
+EcomClaw 改成 **CDP 优先**（2026-12-10 实测可行）：
 
-1. **持久 profile**（先做）：`launch_persistent_context(user_data_dir=...)`，按角色分目录：
-   `profiles/supplier/`、`profiles/store-pdd/`。登录一次就记住。
-2. **页签管理**：一个 context 多 page，工作台里显示页签，每个页签绑定一个 `Run` 的步骤。
-3. **驱动系统 Chrome**（按需）：`channel="chrome"` 或 CDP attach；用于必须复用用户本机
-   登录态/插件的场景。脆弱点（版本、调试端口）写进文档，不默认开启。
+```
+每个角色一个专用浏览器实例
+  supplier  → --user-data-dir=profiles/supplier --remote-debugging-port=9222
+  store-pdd → --user-data-dir=profiles/store-pdd --remote-debugging-port=9223
+        ↓  connect_over_cdp(url)
+  页签表（context.pages / new_page）→ 每个页签绑定一个 Run 的步骤
+```
+
+要点：
+
+1. **必须用专用 `--user-data-dir`**。Chrome/Edge 136+ 不允许对默认配置目录开调试端口，
+   所以“直接接管用户日常浏览器”走不通；每个角色第一次登录一次，之后持久保留。
+2. **CDP 只做连接方式，不绕过地址守卫**。`browser_automation.py` 的导航守卫
+   （`_guard_route`）要继续生效；不能因为换了通道就放开内网地址。
+3. **页签可回放**：每步记录 URL、标题、截图、操作摘要；切换页签也是证据。
+4. **降级路径**：没有可用 Chromium 时，退回 `launch_persistent_context`（Playwright
+   自带内核），功能少但不阻塞。
+
+实测记录（本机，2026-12-10）：
+
+| 项 | 结果 |
+|---|---|
+| 本机浏览器 | 无 Google Chrome；Microsoft Edge 158（Chromium）；Playwright 缓存 Chromium 149 |
+| `connect_over_cdp` 连接已启动的 Edge | 成功（协议 1.3） |
+| 经 CDP 打开页面、读标题 | 成功 |
+| 多页签（`new_page`） | 成功（2 个页签） |
+| 同一 `user-data-dir` 重启后登录态 | localStorage 保留 |
+| 由 Agent 子进程直接启动 Chromium 后导航 | 本机沙箱下会卡住；用 `open` 启动到系统层后正常 |
 
 不做：内嵌 Chromium、加载 Chrome 插件、供应商账号和店铺账号同 profile（必须隔离）。
 
@@ -136,12 +160,14 @@ Agent 做判断和草稿，人做承诺：
 
 按“能不能不提 PR”排序：
 
-1. **模型能力解析**（见 `model-capabilities.md`）——独立性最强；**只保留在 fork，不提上游 PR**（2026-12-10 定）。
-2. **浏览器持久 profile + 多页签**——行为变化，建议配置开关默认关闭。
+1. **模型能力数据**（见 `model-capabilities.md`）——只加目录数据行 + 生成脚本，**不改判定逻辑**；
+   只保留在 fork，不提上游 PR（2026-12-10 定）。
+2. **浏览器层（CDP）**——放在 `coworker/ecom/browser/` 新模块里自己连 CDP，
+   不改 `connectors/browser_automation.py`；上游那套继续作为降级路径。
 3. **工作台入口**（标题、首屏、EcomClaw 页签）——纯前端，fork 内做。
 4. **构建/发布渠道**——fork 内做，不动上游 CI。
 
-原则：能用配置/插件/新目录解决的，不改上游；必须改的，一个改动一个 PR。
+原则：能用配置/数据/新目录解决的，不改上游；必须改的，一个改动一个 PR。
 
 ## 8. 里程碑
 
