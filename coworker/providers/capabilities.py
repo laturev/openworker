@@ -17,7 +17,7 @@ from .base import ModelCapabilities
 
 Source = Callable[[str], Optional[ModelCapabilities]]
 
-# Registered sources, tried newest first. Empty unless an adapter opted in.
+# Registered sources, tried in registration order. Empty unless an adapter opted in.
 _SOURCES: list[Source] = []
 _sources_loaded = False
 
@@ -50,7 +50,9 @@ def _load_optional_sources() -> None:
 
 def capabilities_for(model: str) -> ModelCapabilities:
     _load_optional_sources()
-    for source in reversed(_SOURCES):
+    # Sources answer in registration order: an exact gateway claim first, then the Pi
+    # catalog; the reviewed catalog and the heuristics below are the last resort.
+    for source in _SOURCES:
         try:
             caps = source(model)
         except Exception:  # noqa: BLE001 - a broken source falls through
