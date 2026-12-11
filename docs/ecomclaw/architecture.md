@@ -160,9 +160,10 @@ Agent 做判断和草稿，人做承诺：
 
 按“能不能不提 PR”排序：
 
-1. **模型能力数据**（见 `model-capabilities.md`）——只加目录数据行 + 生成脚本，**不改判定逻辑**；
+1. **模型能力来源**（见 `model-capabilities.md`）——在 `capabilities.py` 加一个 capability source
+   注册点（约 20 行），适配器在 `coworker/ecom/providers/` 里注册；目录/启发性判定未改。
    只保留在 fork，不提上游 PR（2026-12-10 定）。
-2. **浏览器层（CDP）**——放在 `coworker/ecom/browser/` 新模块里自己连 CDP，
+2. **浏览器层（CDP，见 `browser.md`）**——放在 `coworker/ecom/browser/` 新模块里自己连 CDP，
    不改 `connectors/browser_automation.py`；上游那套继续作为降级路径。
 3. **工作台入口**（标题、首屏、EcomClaw 页签）——纯前端，fork 内做。
 4. **构建/发布渠道**——fork 内做，不动上游 CI。
